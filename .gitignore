@@ -1,0 +1,8 @@
+node_modules/
+dist/
+server/uploads/questions/*
+!server/uploads/questions/.gitkeep
+server/uploads/branding/*
+!server/uploads/branding/.gitkeep
+.env
+*.log
