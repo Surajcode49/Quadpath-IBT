@@ -345,7 +345,7 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
               </span>
             )}
           </div>
-          <p style={{ fontSize: 16, fontWeight: 500, color: 'var(--ink)', marginBottom: 14 }}>{q.text}</p>
+          <p style={{ fontSize: 16, fontWeight: 500, color: 'var(--ink)', marginBottom: 14, whiteSpace: 'pre-wrap' }}>{q.text}</p>
           {q.imageUrl && (
             <img
               src={q.imageUrl}

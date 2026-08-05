@@ -3,6 +3,7 @@ import bcrypt from 'bcrypt';
 import { pool } from '../db';
 import { requireAdmin } from '../middleware/auth';
 import { asyncHandler } from '../utils/asyncHandler';
+import { parseCandidateList } from '../utils/parseCandidateList';
 
 const router = Router();
 router.use(requireAdmin);
@@ -175,6 +176,144 @@ router.post(
   asyncHandler(async (_req, res) => {
     const result = await pool.query('DELETE FROM candidates');
     res.json({ deleted: result.rowCount ?? 0 });
+  })
+);
+
+function resolveSharedPassword(password: string | undefined, passwordLength: number | undefined): string | { error: string } {
+  const trimmed = password?.trim();
+  if (trimmed) {
+    if (!/^\d+$/.test(trimmed)) return { error: 'Password must be numeric only (digits 0-9).' };
+    return trimmed;
+  }
+  const len = Number(passwordLength) > 0 ? Number(passwordLength) : 4;
+  return randomNumericPassword(len);
+}
+
+// --- Import candidates from a client-supplied ID/name list (e.g. their own roll numbers, DOB-as-ID, etc.) ---
+// preview parse only, no DB write
+router.post(
+  '/import-list/parse',
+  asyncHandler(async (req, res) => {
+    const { text } = req.body as { text?: string };
+    if (!text?.trim()) return res.status(400).json({ error: 'No text provided.' });
+    const result = parseCandidateList(text);
+    res.json(result);
+  })
+);
+
+// commit a previously-previewed list with one shared password for all of them
+router.post(
+  '/import-list/commit',
+  asyncHandler(async (req, res) => {
+    const { rows, password, passwordLength } = req.body as {
+      rows?: { candidateId: string; name: string }[];
+      password?: string;
+      passwordLength?: number;
+    };
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return res.status(400).json({ error: 'No candidates to import.' });
+    }
+    const sharedPassword = resolveSharedPassword(password, passwordLength);
+    if (typeof sharedPassword === 'object') return res.status(400).json(sharedPassword);
+    const sharedHash = await bcrypt.hash(sharedPassword, 10);
+
+    const created: { candidateId: string; name: string }[] = [];
+    const skipped: string[] = [];
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const row of rows) {
+        const id = row.candidateId.trim();
+        if (!id) continue;
+        const existing = await client.query('SELECT candidate_id FROM candidates WHERE lower(candidate_id) = lower($1)', [id]);
+        if ((existing.rowCount ?? 0) > 0) {
+          skipped.push(id);
+          continue;
+        }
+        await client.query('INSERT INTO candidates (candidate_id, password_hash, name) VALUES ($1, $2, $3)', [
+          id,
+          sharedHash,
+          row.name?.trim() || id,
+        ]);
+        created.push({ candidateId: id, name: row.name?.trim() || id });
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    const csvRows = [
+      'Candidate ID,Password,Name',
+      ...created.map((g) => `${g.candidateId},${sharedPassword},${csvEscape(g.name)}`),
+    ];
+    if (skipped.length > 0) {
+      csvRows.push('');
+      csvRows.push(`Skipped (already existed): ${skipped.join('; ')}`);
+    }
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', `attachment; filename="imported-candidate-credentials-${Date.now()}.csv"`);
+    res.send(csvRows.join('\n'));
+  })
+);
+
+// --- Reset candidates for a second paper: same IDs, new shared password, clears in-progress exam state ---
+// Note: this does NOT touch the results table — the previous paper's score for each
+// candidate stays until they submit the new paper, at which point it is overwritten
+// (results are keyed one-per-candidate). The admin UI warns about exporting the report first.
+router.post(
+  '/reset-round',
+  asyncHandler(async (req, res) => {
+    const { candidateIds, password, passwordLength } = req.body as {
+      candidateIds?: string[];
+      password?: string;
+      passwordLength?: number;
+    };
+    const sharedPassword = resolveSharedPassword(password, passwordLength);
+    if (typeof sharedPassword === 'object') return res.status(400).json(sharedPassword);
+    const sharedHash = await bcrypt.hash(sharedPassword, 10);
+
+    const targetAll = !Array.isArray(candidateIds) || candidateIds.length === 0;
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      let affected: { candidate_id: string; name: string }[];
+      if (targetAll) {
+        const all = await client.query('SELECT candidate_id, name FROM candidates');
+        affected = all.rows;
+        await client.query('DELETE FROM exam_progress');
+        await client.query('DELETE FROM exam_sessions');
+        await client.query('UPDATE candidates SET password_hash = $1', [sharedHash]);
+      } else {
+        const rows = await client.query('SELECT candidate_id, name FROM candidates WHERE candidate_id = ANY($1::text[])', [
+          candidateIds,
+        ]);
+        affected = rows.rows;
+        await client.query('DELETE FROM exam_progress WHERE candidate_id = ANY($1::text[])', [candidateIds]);
+        await client.query('DELETE FROM exam_sessions WHERE candidate_id = ANY($1::text[])', [candidateIds]);
+        await client.query('UPDATE candidates SET password_hash = $1 WHERE candidate_id = ANY($2::text[])', [
+          sharedHash,
+          candidateIds,
+        ]);
+      }
+      await client.query('COMMIT');
+
+      const csvRows = [
+        'Candidate ID,Password,Name',
+        ...affected.map((g) => `${g.candidate_id},${sharedPassword},${csvEscape(g.name)}`),
+      ];
+      res.setHeader('Content-Type', 'text/csv');
+      res.setHeader('Content-Disposition', `attachment; filename="round-2-credentials-${Date.now()}.csv"`);
+      res.send(csvRows.join('\n'));
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   })
 );
 

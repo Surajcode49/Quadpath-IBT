@@ -37,6 +37,27 @@ function uid() {
   return `q_${Math.random().toString(36).slice(2, 9)}`;
 }
 
+// Converts the HTML mammoth produces (with our custom upload:// image src values)
+// into plain text, keeping an [IMAGE:filename] marker exactly where each image
+// appeared so the question parser can associate it with the right question.
+function htmlToTextWithImageMarkers(html: string): string {
+  return html
+    .replace(/<img[^>]*src="upload:\/\/([^"]+)"[^>]*>/g, '\n[IMAGE:$1]\n')
+    .replace(/<\/(p|div|tr|li|h[1-6])>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
 function rowToQuestion(r: any) {
   return {
     id: r.id,
@@ -191,8 +212,21 @@ router.post(
         const result = await pdfParse(req.file.buffer);
         text = result.text || '';
       } else if (name.endsWith('.docx')) {
-        const result = await mammoth.extractRawText({ buffer: req.file.buffer });
-        text = result.value || '';
+        let imgCount = 0;
+        const result = await mammoth.convertToHtml(
+          { buffer: req.file.buffer },
+          {
+            convertImage: mammoth.images.imgElement(async (image) => {
+              const imgBuf = await image.readAsBuffer();
+              const ext = (image.contentType || 'image/png').split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+              imgCount += 1;
+              const filename = `docximg_${Date.now()}_${imgCount}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+              fs.writeFileSync(path.join(uploadsDir, filename), imgBuf);
+              return { src: `upload://${filename}` };
+            }),
+          }
+        );
+        text = htmlToTextWithImageMarkers(result.value || '');
       } else {
         return res.status(400).json({ error: 'Please upload a .pdf or .docx file.' });
       }
@@ -209,7 +243,13 @@ router.post(
     const { text } = req.body as { text?: string };
     if (!text?.trim()) return res.status(400).json({ error: 'No text provided.' });
     const result = parseQuestionsFromText(text);
-    res.json(result);
+    res.json({
+      parsed: result.parsed.map((q) => ({
+        ...q,
+        imageUrl: q.imagePath ? `/uploads/questions/${q.imagePath}` : null,
+      })),
+      errors: result.errors,
+    });
   })
 );
 
@@ -217,7 +257,7 @@ router.post(
   '/import/commit',
   asyncHandler(async (req, res) => {
     const { questions, sectionId } = req.body as {
-      questions?: { text: string; options: string[]; correct: number }[];
+      questions?: { text: string; options: string[]; correct: number; imagePath?: string }[];
       sectionId?: number | null;
     };
     if (!Array.isArray(questions) || questions.length === 0) {
@@ -229,8 +269,8 @@ router.post(
       await client.query('BEGIN');
       for (const q of questions) {
         await client.query(
-          `INSERT INTO questions (id, section_id, text, option_a, option_b, option_c, option_d, correct) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [uid(), resolvedSectionId, q.text, q.options[0], q.options[1], q.options[2], q.options[3], q.correct]
+          `INSERT INTO questions (id, section_id, text, image_path, option_a, option_b, option_c, option_d, correct) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [uid(), resolvedSectionId, q.text, q.imagePath ? path.basename(q.imagePath) : null, q.options[0], q.options[1], q.options[2], q.options[3], q.correct]
         );
       }
       await client.query('COMMIT');

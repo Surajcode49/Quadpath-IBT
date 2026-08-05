@@ -19,11 +19,11 @@ D) Saturn
 Answer: B
 
 2. What is the capital of Japan?
-A) Seoul
-B) Beijing
-C) Tokyo
-D) Bangkok
-Answer: C`;
+1. Seoul
+2. Beijing
+3. Tokyo
+4. Bangkok
+Answer: 3`;
 
 export default function QuestionsTab() {
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -35,6 +35,7 @@ export default function QuestionsTab() {
   const [busy, setBusy] = useState(false);
   const [imageBusy, setImageBusy] = useState(false);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState('');
@@ -72,6 +73,7 @@ export default function QuestionsTab() {
       correct: q.correct ?? 0,
     });
     setError('');
+    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   function cancelEdit() {
     setEditingId(null);
@@ -266,9 +268,14 @@ export default function QuestionsTab() {
         {importOpen && (
           <div style={{ padding: '0 16px 16px', borderTop: '1px solid var(--line)' }}>
             <p className="muted" style={{ fontSize: 12, margin: '12px 0' }}>
-              Upload a PDF or .docx file and the text is extracted on the server automatically (this reads text only —
-              if your paper has embedded diagrams, add those questions manually below and attach the image there).
-              The text needs to follow this pattern per question, including the answer line:
+              Upload a PDF or .docx file and the text is extracted on the server automatically. <b>For .docx files,
+              embedded images are extracted and automatically attached to the correct question too</b> — no manual
+              image upload needed. PDFs are text-only (images inside a PDF can't be reliably auto-extracted); a
+              diagram/table question in a PDF still imports with its correct answer, just flagged with no text —
+              add the description and an image manually afterward for those. Options can be lettered (A/B/C/D) or
+              numbered (1/2/3/4) — both are recognized automatically, including mixed within the same document.
+              Every question needs an "Answer:" line. Heavy math notation (exponents, square roots) sometimes needs
+              a small manual touch-up after import since text extraction doesn't always preserve that formatting.
             </p>
             <pre
               className="mono"
@@ -345,10 +352,11 @@ export default function QuestionsTab() {
             )}
             {importPreview && importPreview.parsed.length > 0 && (
               <>
-                <div style={{ maxHeight: 180, overflowY: 'auto', marginBottom: 10 }}>
+                <div style={{ maxHeight: 220, overflowY: 'auto', marginBottom: 10 }}>
                   {importPreview.parsed.map((q: ParsedImportQuestion, i: number) => (
                     <div
                       key={i}
+                      className="row gap-2"
                       style={{
                         fontSize: 12,
                         background: 'var(--paper-dim)',
@@ -356,12 +364,23 @@ export default function QuestionsTab() {
                         padding: '8px 10px',
                         borderRadius: 6,
                         marginBottom: 6,
+                        alignItems: 'center',
                       }}
                     >
-                      <span className="mono muted" style={{ marginRight: 6 }}>
-                        {i + 1}.
+                      {q.imageUrl && (
+                        <img
+                          src={q.imageUrl}
+                          alt=""
+                          style={{ width: 32, height: 32, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--line)', flexShrink: 0 }}
+                        />
+                      )}
+                      <span style={{ whiteSpace: 'pre-wrap' }}>
+                        <span className="mono muted" style={{ marginRight: 6 }}>
+                          {i + 1}.
+                        </span>
+                        {q.text || <em className="muted">(image only)</em>}{' '}
+                        <span style={{ color: 'var(--teal)' }}>({String.fromCharCode(65 + q.correct)})</span>
                       </span>
-                      {q.text} <span style={{ color: 'var(--teal)' }}>({String.fromCharCode(65 + q.correct)})</span>
                     </div>
                   ))}
                 </div>
@@ -374,12 +393,28 @@ export default function QuestionsTab() {
         )}
       </div>
 
-      <form className="card" style={{ padding: 16, marginBottom: 20 }} onSubmit={submit}>
+      <form
+        ref={formRef}
+        className="card"
+        style={{ padding: 16, marginBottom: 20, border: editingId ? '2px solid var(--amber)' : undefined }}
+        onSubmit={submit}
+      >
+        {editingId && (
+          <p style={{ fontSize: 12, fontWeight: 600, color: 'var(--amber)', marginBottom: 10 }}>
+            Editing question — scroll down to see the option/answer fields, then click "Save question" below.
+          </p>
+        )}
+        <div style={{ marginBottom: 12 }}>
+          <label className="label">Question text (optional if an image is attached)</label>
+          <textarea
+            className="input"
+            rows={form.text.includes('\n') ? 5 : 2}
+            value={form.text}
+            onChange={(e) => setForm((f) => ({ ...f, text: e.target.value }))}
+            style={{ fontFamily: 'inherit' }}
+          />
+        </div>
         <div className="row gap-3 wrap" style={{ marginBottom: 12, alignItems: 'end' }}>
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <label className="label">Question text (optional if an image is attached)</label>
-            <input className="input" value={form.text} onChange={(e) => setForm((f) => ({ ...f, text: e.target.value }))} />
-          </div>
           <div style={{ width: 180 }}>
             <label className="label">Section</label>
             <select
@@ -527,7 +562,7 @@ export default function QuestionsTab() {
                   <img src={q.imageUrl} alt="" style={{ width: 56, height: 56, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--line)', flexShrink: 0 }} />
                 )}
                 <div style={{ flex: 1 }}>
-                  <p style={{ fontSize: 14, fontWeight: 500, color: 'var(--ink)', marginBottom: 6 }}>
+                  <p style={{ fontSize: 14, fontWeight: 500, color: 'var(--ink)', marginBottom: 6, whiteSpace: 'pre-wrap' }}>
                     <span className="mono muted" style={{ marginRight: 6 }}>
                       {idx + 1}.
                     </span>

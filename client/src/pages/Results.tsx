@@ -86,7 +86,7 @@ export default function Results() {
           return (
             <div key={q.id} className="card" style={{ padding: 16, marginBottom: 12 }}>
               <div className="row between" style={{ alignItems: 'flex-start', gap: 12, marginBottom: 10 }}>
-                <p style={{ fontSize: 14, fontWeight: 500, color: 'var(--ink)' }}>
+                <p style={{ fontSize: 14, fontWeight: 500, color: 'var(--ink)', whiteSpace: 'pre-wrap' }}>
                   <span className="mono muted" style={{ marginRight: 8 }}>
                     {String(idx + 1).padStart(2, '0')}
                   </span>

@@ -59,10 +59,22 @@ export interface ParsedImportQuestion {
   text: string;
   options: [string, string, string, string];
   correct: number;
+  imagePath?: string;
+  imageUrl?: string | null;
 }
 
 export interface ImportParseResult {
   parsed: ParsedImportQuestion[];
+  errors: string[];
+}
+
+export interface ParsedCandidateRow {
+  candidateId: string;
+  name: string;
+}
+
+export interface CandidateListParseResult {
+  parsed: ParsedCandidateRow[];
   errors: string[];
 }
 

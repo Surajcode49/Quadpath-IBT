@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../api/client';
-import type { CandidateSummary } from '../../types';
+import type { CandidateSummary, CandidateListParseResult } from '../../types';
 
 interface FormState {
   candidateId: string;
@@ -30,6 +30,22 @@ export default function CandidatesTab() {
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [deleteBusy, setDeleteBusy] = useState(false);
+
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importPassword, setImportPassword] = useState('');
+  const [importPreview, setImportPreview] = useState<CandidateListParseResult | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState('');
+  const [importDone, setImportDone] = useState(0);
+  const importFileRef = useRef<HTMLInputElement>(null);
+
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetScope, setResetScope] = useState<'selected' | 'all'>('selected');
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetDone, setResetDone] = useState(0);
 
   function load() {
     setLoading(true);
@@ -116,6 +132,82 @@ export default function CandidatesTab() {
       setBulkError(err instanceof ApiError ? err.message : 'Could not generate candidates.');
     } finally {
       setBulkBusy(false);
+    }
+  }
+
+  async function handleImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setImportText(text);
+    setImportPreview(null);
+    if (importFileRef.current) importFileRef.current.value = '';
+  }
+
+  async function runImportParse() {
+    if (!importText.trim()) return;
+    setImportError('');
+    try {
+      const result = await api.post<CandidateListParseResult>('/candidates/import-list/parse', { text: importText });
+      setImportPreview(result);
+    } catch (err) {
+      setImportError(err instanceof ApiError ? err.message : 'Could not parse that list.');
+    }
+  }
+
+  async function confirmImportList() {
+    if (!importPreview || importPreview.parsed.length === 0) return;
+    if (importPassword.trim() && !/^\d+$/.test(importPassword.trim())) {
+      setImportError('Password must be numeric only (digits 0-9), or leave blank to auto-generate one.');
+      return;
+    }
+    setImportBusy(true);
+    setImportError('');
+    try {
+      await api.downloadPost('/candidates/import-list/commit', {
+        rows: importPreview.parsed,
+        password: importPassword.trim() || undefined,
+      });
+      setImportDone(importPreview.parsed.length);
+      setTimeout(() => setImportDone(0), 4000);
+      setImportText('');
+      setImportPreview(null);
+      load();
+    } catch (err) {
+      setImportError(err instanceof ApiError ? err.message : 'Could not import candidates.');
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function runResetRound() {
+    setResetError('');
+    if (resetPassword.trim() && !/^\d+$/.test(resetPassword.trim())) {
+      setResetError('Password must be numeric only (digits 0-9), or leave blank to auto-generate one.');
+      return;
+    }
+    const targetIds = resetScope === 'selected' ? Array.from(selected) : undefined;
+    if (resetScope === 'selected' && (!targetIds || targetIds.length === 0)) {
+      setResetError('Select at least one candidate below, or choose "All candidates".');
+      return;
+    }
+    const count = resetScope === 'selected' ? (targetIds?.length ?? 0) : candidates.length;
+    if (!confirm(`Reset ${resetScope === 'all' ? 'ALL ' + count : count} candidate(s) for a new paper? Their current in-progress exam state will be cleared and they'll get a new password. Make sure you've downloaded the results report for the current paper first if you need to keep those scores.`)) {
+      return;
+    }
+    setResetBusy(true);
+    try {
+      await api.downloadPost('/candidates/reset-round', {
+        candidateIds: targetIds,
+        password: resetPassword.trim() || undefined,
+      });
+      setResetDone(count);
+      setTimeout(() => setResetDone(0), 4000);
+      load();
+    } catch (err) {
+      setResetError(err instanceof ApiError ? err.message : 'Could not reset candidates.');
+    } finally {
+      setResetBusy(false);
     }
   }
 
@@ -217,6 +309,165 @@ export default function CandidatesTab() {
             {bulkDone > 0 && <p className="ok">Generated {bulkDone} candidates — check your downloads.</p>}
             {bulkError && <p className="err">{bulkError}</p>}
           </form>
+        )}
+      </div>
+
+      <div className="card" style={{ marginBottom: 20, overflow: 'hidden' }}>
+        <button
+          className="btn btn-ghost btn-block"
+          style={{ justifyContent: 'space-between', padding: '14px 16px', color: 'var(--ink)', fontWeight: 600 }}
+          onClick={() => setImportOpen((o) => !o)}
+        >
+          <span>Import candidates from a list (client-supplied IDs)</span>
+          <span>{importOpen ? '\u25BC' : '\u203A'}</span>
+        </button>
+        {importOpen && (
+          <div style={{ padding: '0 16px 16px', borderTop: '1px solid var(--line)', paddingTop: 14 }}>
+            <p className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+              If your client already gives you a unique ID (or date of birth used as an ID) per student, upload or
+              paste that list here instead of auto-generating IDs — the exact IDs and names you provide are used,
+              and every candidate in this batch shares one password. One row per candidate: <span className="mono">ID,Name</span>{' '}
+              (a header row is detected and skipped automatically; pasting straight from Excel also works).
+            </p>
+            <input ref={importFileRef} type="file" accept=".csv,.txt" onChange={handleImportFile} style={{ fontSize: 12, marginBottom: 8 }} />
+            <textarea
+              className="input mono"
+              rows={6}
+              value={importText}
+              onChange={(e) => {
+                setImportText(e.target.value);
+                setImportPreview(null);
+              }}
+              placeholder={'ID,Name\nSTU2024001,Aisha Verma\nSTU2024002,Rohit Sharma'}
+              style={{ fontSize: 12, marginBottom: 10 }}
+            />
+            <div className="row gap-3 wrap" style={{ marginBottom: 10, alignItems: 'end' }}>
+              <button type="button" className="btn btn-primary btn-sm" disabled={!importText.trim()} onClick={runImportParse}>
+                Preview list
+              </button>
+              <div style={{ width: 160 }}>
+                <label className="label">Shared password (optional)</label>
+                <input
+                  className="input mono"
+                  value={importPassword}
+                  onChange={(e) => setImportPassword(e.target.value)}
+                  placeholder="auto (4-digit)"
+                  inputMode="numeric"
+                />
+              </div>
+              {importPreview && (
+                <span className="muted" style={{ fontSize: 12, color: importPreview.errors.length ? 'var(--amber)' : 'var(--teal)' }}>
+                  {importPreview.parsed.length} candidate(s) parsed
+                  {importPreview.errors.length ? `, ${importPreview.errors.length} issue(s)` : ''}
+                </span>
+              )}
+            </div>
+            {importPreview && importPreview.errors.length > 0 && (
+              <ul style={{ fontSize: 11, color: 'var(--amber)', margin: '0 0 10px', paddingLeft: 16 }}>
+                {importPreview.errors.map((er, i) => (
+                  <li key={i}>{er}</li>
+                ))}
+              </ul>
+            )}
+            {importPreview && importPreview.parsed.length > 0 && (
+              <>
+                <div style={{ maxHeight: 160, overflowY: 'auto', marginBottom: 10 }}>
+                  {importPreview.parsed.slice(0, 50).map((r, i) => (
+                    <div
+                      key={i}
+                      style={{ fontSize: 12, background: 'var(--paper-dim)', color: 'var(--ink)', padding: '6px 10px', borderRadius: 6, marginBottom: 4 }}
+                    >
+                      <span className="mono">{r.candidateId}</span> — {r.name}
+                    </div>
+                  ))}
+                  {importPreview.parsed.length > 50 && (
+                    <p className="muted" style={{ fontSize: 11 }}>
+                      …and {importPreview.parsed.length - 50} more
+                    </p>
+                  )}
+                </div>
+                <button className="btn btn-teal btn-sm" disabled={importBusy} onClick={confirmImportList}>
+                  {importBusy ? 'Importing…' : `Import ${importPreview.parsed.length} candidate(s) & Download CSV`}
+                </button>
+              </>
+            )}
+            {importDone > 0 && (
+              <p className="ok" style={{ marginTop: 8 }}>
+                Imported {importDone} candidates — check your downloads.
+              </p>
+            )}
+            {importError && (
+              <p className="err" style={{ marginTop: 8 }}>
+                {importError}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="card" style={{ marginBottom: 20, overflow: 'hidden' }}>
+        <button
+          className="btn btn-ghost btn-block"
+          style={{ justifyContent: 'space-between', padding: '14px 16px', color: 'var(--ink)', fontWeight: 600 }}
+          onClick={() => setResetOpen((o) => !o)}
+        >
+          <span>Reset candidates for a new paper (same IDs, new password)</span>
+          <span>{resetOpen ? '\u25BC' : '\u203A'}</span>
+        </button>
+        {resetOpen && (
+          <div style={{ padding: '0 16px 16px', borderTop: '1px solid var(--line)', paddingTop: 14 }}>
+            <p className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+              For a second paper with the same candidates: this keeps every Candidate ID exactly as-is, clears their
+              in-progress exam state so they can start fresh, and issues a new shared password. Swap in the new
+              paper's questions separately (Questions tab).
+            </p>
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: 8,
+                background: 'var(--amber-soft)',
+                color: 'var(--amber)',
+                fontSize: 12,
+                marginBottom: 12,
+              }}
+            >
+              Each candidate's current score stays visible in Results until they submit the new paper — at that
+              point it's replaced by the new score. If you need to keep the current paper's results, download the
+              report (Results tab) before resetting.
+            </div>
+            <div className="row gap-3 wrap" style={{ marginBottom: 10, alignItems: 'end' }}>
+              <div>
+                <label className="label">Apply to</label>
+                <select className="input" value={resetScope} onChange={(e) => setResetScope(e.target.value as 'selected' | 'all')}>
+                  <option value="selected">Only selected below ({selected.size})</option>
+                  <option value="all">All candidates ({candidates.length})</option>
+                </select>
+              </div>
+              <div style={{ width: 160 }}>
+                <label className="label">New shared password (optional)</label>
+                <input
+                  className="input mono"
+                  value={resetPassword}
+                  onChange={(e) => setResetPassword(e.target.value)}
+                  placeholder="auto (4-digit)"
+                  inputMode="numeric"
+                />
+              </div>
+              <button type="button" className="btn btn-danger btn-sm" disabled={resetBusy} onClick={runResetRound}>
+                {resetBusy ? 'Resetting…' : 'Reset & Download New Passwords'}
+              </button>
+            </div>
+            {resetDone > 0 && (
+              <p className="ok" style={{ marginTop: 4 }}>
+                Reset {resetDone} candidates — check your downloads for the new passwords.
+              </p>
+            )}
+            {resetError && (
+              <p className="err" style={{ marginTop: 4 }}>
+                {resetError}
+              </p>
+            )}
+          </div>
         )}
       </div>
 
