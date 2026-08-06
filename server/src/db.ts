@@ -33,7 +33,9 @@ export async function initDb(): Promise<void> {
       candidate_id TEXT PRIMARY KEY,
       password_hash TEXT NOT NULL,
       name TEXT NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      last_login_at TIMESTAMPTZ,
+      last_seen_at TIMESTAMPTZ
     );
 
     CREATE TABLE IF NOT EXISTS sections (
@@ -109,6 +111,8 @@ export async function initDb(): Promise<void> {
   await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS coaching_name TEXT NOT NULL DEFAULT ''`);
   await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS logo_path TEXT`);
   await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS instructions_image_path TEXT`);
+  await pool.query(`ALTER TABLE candidates ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE candidates ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ`);
 
   // seed settings row (admin password defaults to admin123) if not present
   const settingsRow = await pool.query('SELECT id FROM settings WHERE id = 1');

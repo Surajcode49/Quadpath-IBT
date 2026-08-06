@@ -16,6 +16,75 @@ router.get(
   })
 );
 
+const ONLINE_THRESHOLD_SECONDS = 45;
+
+// Live exam monitor: for every candidate, whether they've logged in, started,
+// how far they've progressed, and a computed status (online & progressing fine,
+// stalled/offline mid-exam, waiting to start, or finished).
+router.get(
+  '/live-status',
+  asyncHandler(async (_req, res) => {
+    const settingsResult = await pool.query('SELECT max_violations FROM settings WHERE id = 1');
+    const maxViolations = settingsResult.rows[0].max_violations;
+
+    const questionCountResult = await pool.query(
+      `SELECT COUNT(*)::int as c FROM questions q LEFT JOIN sections s ON s.id = q.section_id WHERE s.enabled = TRUE OR q.section_id IS NULL`
+    );
+    const totalQuestions = questionCountResult.rows[0].c;
+
+    const result = await pool.query(`
+      SELECT
+        c.candidate_id, c.name, c.last_login_at, c.last_seen_at,
+        es.started_at, es.submitted_at,
+        COALESCE(pc.answered, 0)::int as answered,
+        COALESCE(vc.violations, 0)::int as violations
+      FROM candidates c
+      LEFT JOIN exam_sessions es ON es.candidate_id = c.candidate_id
+      LEFT JOIN (
+        SELECT candidate_id, COUNT(*) as answered FROM exam_progress WHERE selected IS NOT NULL GROUP BY candidate_id
+      ) pc ON pc.candidate_id = c.candidate_id
+      LEFT JOIN (
+        SELECT candidate_id, COUNT(*) as violations FROM exam_violations GROUP BY candidate_id
+      ) vc ON vc.candidate_id = c.candidate_id
+      ORDER BY
+        CASE WHEN es.started_at IS NOT NULL AND es.submitted_at IS NULL THEN 0
+             WHEN c.last_login_at IS NOT NULL AND es.started_at IS NULL THEN 1
+             WHEN es.submitted_at IS NOT NULL THEN 2
+             ELSE 3 END,
+        c.name ASC
+    `);
+
+    const now = Date.now();
+    const rows = result.rows.map((r: any) => {
+      const online = r.last_seen_at ? now - new Date(r.last_seen_at).getTime() <= ONLINE_THRESHOLD_SECONDS * 1000 : false;
+      let status: 'not_logged_in' | 'waiting' | 'smooth' | 'stalled' | 'submitted';
+      if (r.submitted_at) status = 'submitted';
+      else if (r.started_at) status = online && r.violations < maxViolations ? 'smooth' : 'stalled';
+      else if (r.last_login_at) status = 'waiting';
+      else status = 'not_logged_in';
+
+      return {
+        candidateId: r.candidate_id,
+        name: r.name,
+        loggedIn: !!r.last_login_at,
+        lastLoginAt: r.last_login_at,
+        lastSeenAt: r.last_seen_at,
+        online,
+        started: !!r.started_at,
+        startedAt: r.started_at,
+        submitted: !!r.submitted_at,
+        submittedAt: r.submitted_at,
+        answered: r.answered,
+        totalQuestions,
+        violations: r.violations,
+        status,
+      };
+    });
+
+    res.json({ maxViolations, totalQuestions, candidates: rows });
+  })
+);
+
 router.post(
   '/',
   asyncHandler(async (req, res) => {

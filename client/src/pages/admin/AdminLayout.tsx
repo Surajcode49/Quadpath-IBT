@@ -6,10 +6,12 @@ import QuestionsTab from './QuestionsTab';
 import SectionsTab from './SectionsTab';
 import SettingsTab from './SettingsTab';
 import ResultsTab from './ResultsTab';
+import LiveMonitorTab from './LiveMonitorTab';
 
-type Tab = 'candidates' | 'questions' | 'sections' | 'settings' | 'results';
+type Tab = 'live' | 'candidates' | 'questions' | 'sections' | 'settings' | 'results';
 
 const TABS: { key: Tab; label: string }[] = [
+  { key: 'live', label: 'Live Monitor' },
   { key: 'candidates', label: 'Candidates' },
   { key: 'questions', label: 'Questions' },
   { key: 'sections', label: 'Sections' },
@@ -19,7 +21,7 @@ const TABS: { key: Tab; label: string }[] = [
 
 export default function AdminLayout() {
   const { logout } = useAuth();
-  const [tab, setTab] = useState<Tab>('candidates');
+  const [tab, setTab] = useState<Tab>('live');
 
   return (
     <>
@@ -40,6 +42,7 @@ export default function AdminLayout() {
           ))}
         </div>
         <div className="admin-panel">
+          {tab === 'live' && <LiveMonitorTab />}
           {tab === 'candidates' && <CandidatesTab />}
           {tab === 'questions' && <QuestionsTab />}
           {tab === 'sections' && <SectionsTab />}

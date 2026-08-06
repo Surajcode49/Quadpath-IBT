@@ -34,6 +34,16 @@ export default function Instructions({ onBack, onStart }: { onBack: () => void; 
     };
   }, [settings?.published]);
 
+  // presence heartbeat so the admin's live monitor knows this candidate is here,
+  // independent of the publish-status poll above (keeps going even after publish)
+  useEffect(() => {
+    api.put('/exam/heartbeat').catch(() => {});
+    const id = window.setInterval(() => {
+      api.put('/exam/heartbeat').catch(() => {});
+    }, 20000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const rules = settings
     ? [
         'This is a timed examination. The countdown timer is displayed at all times during the test.',

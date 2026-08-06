@@ -123,6 +123,15 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
   }, [settings, questions.length, submit]);
 
   // fullscreen enforcement + tab-switch / visibility detection
+  // presence heartbeat so the admin's live monitor can tell this candidate is
+  // actually still active, not just that they started at some point
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!submittedRef.current) api.put('/exam/heartbeat').catch(() => {});
+    }, 20000);
+    return () => window.clearInterval(id);
+  }, []);
+
   useEffect(() => {
     function onFullscreenChange() {
       if (!document.fullscreenElement && !submittedRef.current) {

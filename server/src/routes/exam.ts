@@ -124,7 +124,20 @@ router.put(
          selected = excluded.selected, marked = excluded.marked, visited = excluded.visited, updated_at = excluded.updated_at`,
       [candidateId, questionId, nextSelected, nextMarked, nextVisited]
     );
+    await pool.query('UPDATE candidates SET last_seen_at = now() WHERE candidate_id = $1', [candidateId]);
 
+    res.json({ ok: true });
+  })
+);
+
+// lightweight presence ping — the client calls this every ~20s while on the
+// instructions or exam page, so the admin's live monitor can tell who's
+// actually still there versus who closed the tab or lost connection.
+router.put(
+  '/heartbeat',
+  asyncHandler(async (req, res) => {
+    const candidateId = req.auth!.candidateId!;
+    await pool.query('UPDATE candidates SET last_seen_at = now() WHERE candidate_id = $1', [candidateId]);
     res.json({ ok: true });
   })
 );

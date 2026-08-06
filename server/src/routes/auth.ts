@@ -40,6 +40,9 @@ router.post(
     }
 
     const token = signToken({ role: 'candidate', candidateId: row.candidate_id, name: row.name });
+    await pool.query('UPDATE candidates SET last_login_at = now(), last_seen_at = now() WHERE candidate_id = $1', [
+      row.candidate_id,
+    ]);
     res.json({ token, candidate: { candidateId: row.candidate_id, name: row.name } });
   })
 );

@@ -79,6 +79,31 @@ export interface CandidateListParseResult {
   errors: string[];
 }
 
+export type CandidateStatus = 'not_logged_in' | 'waiting' | 'smooth' | 'stalled' | 'submitted';
+
+export interface LiveCandidateStatus {
+  candidateId: string;
+  name: string;
+  loggedIn: boolean;
+  lastLoginAt: string | null;
+  lastSeenAt: string | null;
+  online: boolean;
+  started: boolean;
+  startedAt: string | null;
+  submitted: boolean;
+  submittedAt: string | null;
+  answered: number;
+  totalQuestions: number;
+  violations: number;
+  status: CandidateStatus;
+}
+
+export interface LiveStatusResponse {
+  maxViolations: number;
+  totalQuestions: number;
+  candidates: LiveCandidateStatus[];
+}
+
 export interface ExamProgress {
   session: { startedAt: string; submitted: boolean } | null;
   answers: Record<string, number>;
