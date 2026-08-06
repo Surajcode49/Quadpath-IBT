@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../../api/client';
-import type { ResultSummary } from '../../types';
+import type { ExamSettings, ResultSummary } from '../../types';
 
 export default function ResultsTab() {
   const [rows, setRows] = useState<ResultSummary[] | null>(null);
+  const [settings, setSettings] = useState<ExamSettings | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState('');
 
   useEffect(() => {
     api.get<ResultSummary[]>('/results').then(setRows);
+    api.get<ExamSettings>('/settings').then(setSettings);
   }, []);
 
   async function downloadReport() {
@@ -23,6 +25,8 @@ export default function ResultsTab() {
     }
   }
 
+  const marksCorrect = settings?.marksCorrect ?? 1;
+
   return (
     <div>
       <div className="row between" style={{ marginBottom: 4 }}>
@@ -34,9 +38,10 @@ export default function ResultsTab() {
         )}
       </div>
       <p className="muted" style={{ fontSize: 12, margin: '4px 0 18px' }}>
-        Submissions from all candidates who have completed the test. The full report includes a per-section
-        correct/attempted/total breakdown for every candidate — ready to send to a coaching institute. Each
-        candidate can also see their own question-by-question review from their own login.
+        Submissions from all candidates who have completed the test. The full report includes Attempted, Correct,
+        Incorrect, Negative Marks Deducted, and Total Marks for every candidate, plus a per-section breakdown —
+        ready to send to a coaching institute. Each candidate can also see their own question-by-question review
+        from their own login.
       </p>
       {exportError && (
         <p className="err" style={{ marginBottom: 12 }}>
@@ -56,23 +61,27 @@ export default function ResultsTab() {
               <tr>
                 <th>Candidate</th>
                 <th>ID</th>
-                <th>Score</th>
+                <th>Marks</th>
                 <th>%</th>
                 <th>Submitted</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r.candidateId}>
-                  <td>{r.candidateName}</td>
-                  <td className="mono">{r.candidateId}</td>
-                  <td>
-                    {r.score} / {r.total}
-                  </td>
-                  <td>{Math.round((r.score / r.total) * 100)}%</td>
-                  <td>{new Date(r.submittedAt).toLocaleString()}</td>
-                </tr>
-              ))}
+              {rows.map((r) => {
+                const maxPossible = r.total * marksCorrect;
+                const pct = maxPossible > 0 ? Math.round((r.score / maxPossible) * 100) : 0;
+                return (
+                  <tr key={r.candidateId}>
+                    <td>{r.candidateName}</td>
+                    <td className="mono">{r.candidateId}</td>
+                    <td>
+                      {r.score} / {maxPossible}
+                    </td>
+                    <td>{pct}%</td>
+                    <td>{new Date(r.submittedAt).toLocaleString()}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

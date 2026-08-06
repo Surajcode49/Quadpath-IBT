@@ -28,6 +28,7 @@ export interface ExamSettings {
   maxViolations: number;
   coachingName: string;
   logoUrl: string | null;
+  instructionsImageUrl: string | null;
 }
 
 export interface PublicBranding {

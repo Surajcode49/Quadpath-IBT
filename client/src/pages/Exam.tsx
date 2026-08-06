@@ -202,6 +202,7 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
 
   const q = sectionQuestions[currentIndex];
   const urgent = timeLeft <= 60;
+  const canManuallySubmit = timeLeft <= 60;
   const answeredCount = questions.filter((qq) => answers[qq.id] !== undefined).length;
 
   function persist(questionId: string, patch: { selected?: number | null; marked?: boolean; visited?: boolean }) {
@@ -422,9 +423,15 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
             <br />
             Violations: {violationCount} / {settings.maxViolations}
           </div>
-          <button className="btn btn-danger btn-block" onClick={() => setConfirmOpen(true)}>
+          <button className="btn btn-danger btn-block" disabled={!canManuallySubmit} onClick={() => setConfirmOpen(true)}>
             Submit Test
           </button>
+          {!canManuallySubmit && (
+            <p className="muted" style={{ fontSize: 11, marginTop: 6, textAlign: 'center' }}>
+              You can submit once 1 minute remains ({fmtTime(timeLeft - 60)} to go). The test still auto-submits
+              when time runs out.
+            </p>
+          )}
         </div>
       </div>
 

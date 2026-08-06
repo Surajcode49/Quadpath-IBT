@@ -81,9 +81,7 @@ export default function QuestionsTab() {
     setError('');
   }
 
-  async function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  async function uploadImageFile(file: File) {
     setImageBusy(true);
     setError('');
     try {
@@ -96,6 +94,26 @@ export default function QuestionsTab() {
     } finally {
       setImageBusy(false);
       if (imageInputRef.current) imageInputRef.current.value = '';
+    }
+  }
+
+  async function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await uploadImageFile(file);
+  }
+
+  async function handleImagePaste(e: React.ClipboardEvent<HTMLDivElement>) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type.startsWith('image/')) {
+        e.preventDefault();
+        const file = item.getAsFile();
+        if (file) await uploadImageFile(file);
+        return;
+      }
     }
   }
 
@@ -441,7 +459,22 @@ export default function QuestionsTab() {
               </button>
             </div>
           ) : (
-            <input ref={imageInputRef} type="file" accept="image/*" onChange={handleImageUpload} style={{ fontSize: 12 }} />
+            <div
+              tabIndex={0}
+              onPaste={handleImagePaste}
+              style={{
+                border: '1px dashed var(--line)',
+                borderRadius: 8,
+                padding: '10px 12px',
+                background: 'var(--paper-dim)',
+              }}
+            >
+              <input ref={imageInputRef} type="file" accept="image/*" onChange={handleImageUpload} style={{ fontSize: 12 }} />
+              <p className="muted" style={{ fontSize: 11, margin: '6px 0 0' }}>
+                Or click this box and press Ctrl+V (Cmd+V on Mac) to paste a copied image directly — no need to save
+                it as a file first.
+              </p>
+            </div>
           )}
           {imageBusy && (
             <p className="muted" style={{ fontSize: 12 }}>

@@ -22,8 +22,9 @@ function csvEscape(value: string): string {
   return value;
 }
 
-// Full report: one row per candidate, overall score plus a correct/total breakdown per
-// section, in submission order — meant to be handed straight to a coaching institute.
+// Full report: one row per candidate, overall marks breakdown plus a correct/total
+// breakdown per section, in submission order — meant to be handed straight to a
+// coaching institute.
 router.get(
   '/export',
   asyncHandler(async (_req, res) => {
@@ -34,7 +35,9 @@ router.get(
     const sectionsResult = await pool.query('SELECT id, name FROM sections ORDER BY order_index ASC');
     const sections = sectionsResult.rows as { id: number; name: string }[];
 
-    const questionsResult = await pool.query('SELECT id, section_id, correct FROM questions');
+    const questionsResult = await pool.query(
+      `SELECT q.id, q.section_id, q.correct FROM questions q LEFT JOIN sections s ON s.id = q.section_id WHERE s.enabled = TRUE OR q.section_id IS NULL`
+    );
     const questions = questionsResult.rows as { id: string; section_id: number | null; correct: number }[];
     const questionsBySection = new Map<number, typeof questions>();
     for (const q of questions) {
@@ -50,34 +53,58 @@ router.get(
     const header = [
       'Candidate ID',
       'Name',
-      'Total Score',
-      'Total Questions',
+      'Attempted',
+      'Correct',
+      'Incorrect',
+      'Unattempted',
+      'Negative Marks Deducted',
+      'Total Marks',
+      'Max Possible Marks',
       'Percentage',
       'Submitted At',
       ...sections.flatMap((s) => [`${s.name} Correct`, `${s.name} Attempted`, `${s.name} Total`]),
     ];
 
+    const maxPossible = questions.length * marksCorrect;
+
     const rows = resultsResult.rows.map((r: any) => {
       const answers = r.answers as Record<string, number>;
-      const pct = r.total > 0 ? ((Number(r.score) / (r.total * marksCorrect)) * 100).toFixed(1) : '0.0';
+
+      let correctCount = 0;
+      let incorrectCount = 0;
+      for (const q of questions) {
+        if (answers[q.id] === undefined) continue;
+        if (answers[q.id] === q.correct) correctCount += 1;
+        else incorrectCount += 1;
+      }
+      const attempted = correctCount + incorrectCount;
+      const unattempted = questions.length - attempted;
+      const negativeDeducted = incorrectCount * marksNegative;
+      const totalMarks = Number(r.score);
+      const pct = maxPossible > 0 ? ((totalMarks / maxPossible) * 100).toFixed(1) : '0.0';
 
       const sectionCells = sections.flatMap((s) => {
         const sectionQuestions = questionsBySection.get(s.id) || [];
-        let correct = 0;
-        let attempted = 0;
+        let sCorrect = 0;
+        let sAttempted = 0;
         for (const q of sectionQuestions) {
           if (answers[q.id] === undefined) continue;
-          attempted += 1;
-          if (answers[q.id] === q.correct) correct += 1;
+          sAttempted += 1;
+          if (answers[q.id] === q.correct) sCorrect += 1;
         }
-        return [String(correct), String(attempted), String(sectionQuestions.length)];
+        return [String(sCorrect), String(sAttempted), String(sectionQuestions.length)];
       });
 
       return [
         r.candidate_id,
         csvEscape(r.candidate_name),
-        String(Number(r.score)),
-        String(r.total),
+        String(attempted),
+        String(correctCount),
+        String(incorrectCount),
+        String(unattempted),
+        String(negativeDeducted),
+        String(totalMarks),
+        String(maxPossible),
         pct,
         new Date(r.submitted_at).toLocaleString(),
         ...sectionCells,
@@ -85,7 +112,7 @@ router.get(
     });
 
     const csv = [header.join(','), ...rows.map((row) => row.join(','))].join('\n');
-    const meta = `Marking scheme: +${marksCorrect} correct, -${marksNegative} incorrect\n\n`;
+    const meta = `Marking scheme: +${marksCorrect} per correct answer, -${marksNegative} per incorrect answer. Total Marks = (Correct x ${marksCorrect}) - (Incorrect x ${marksNegative}).\n\n`;
 
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', `attachment; filename="exam-report-${Date.now()}.csv"`);

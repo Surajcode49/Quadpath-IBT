@@ -12,6 +12,10 @@ export default function SettingsTab() {
   const [logoError, setLogoError] = useState('');
   const logoInputRef = useRef<HTMLInputElement>(null);
 
+  const [instrImgBusy, setInstrImgBusy] = useState(false);
+  const [instrImgError, setInstrImgError] = useState('');
+  const instrImgInputRef = useRef<HTMLInputElement>(null);
+
   const [newPassword, setNewPassword] = useState('');
   const [pwSaved, setPwSaved] = useState(false);
   const [pwError, setPwError] = useState('');
@@ -67,6 +71,30 @@ export default function SettingsTab() {
     if (!settings) return;
     await api.del('/settings/logo');
     setSettings({ ...settings, logoUrl: null });
+  }
+
+  async function uploadInstructionsImage(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file || !settings) return;
+    setInstrImgBusy(true);
+    setInstrImgError('');
+    try {
+      const fd = new FormData();
+      fd.append('image', file);
+      const result = await api.postForm<{ instructionsImageUrl: string }>('/settings/instructions-image', fd);
+      setSettings({ ...settings, instructionsImageUrl: result.instructionsImageUrl });
+    } catch (err) {
+      setInstrImgError(err instanceof ApiError ? err.message : 'Could not upload that image.');
+    } finally {
+      setInstrImgBusy(false);
+      if (instrImgInputRef.current) instrImgInputRef.current.value = '';
+    }
+  }
+
+  async function removeInstructionsImage() {
+    if (!settings) return;
+    await api.del('/settings/instructions-image');
+    setSettings({ ...settings, instructionsImageUrl: null });
   }
 
   async function savePassword(e: React.FormEvent) {
@@ -233,6 +261,37 @@ export default function SettingsTab() {
             value={settings.instructions}
             onChange={(e) => setSettings({ ...settings, instructions: e.target.value })}
           />
+        </div>
+        <div>
+          <label className="label">Instructions image (optional)</label>
+          <p className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
+            Shown to candidates on the instructions page, alongside the text above — useful for a diagram, seating
+            rules, or anything easier to show than describe.
+          </p>
+          {settings.instructionsImageUrl ? (
+            <div className="row gap-2" style={{ alignItems: 'center' }}>
+              <img
+                src={settings.instructionsImageUrl}
+                alt="Instructions"
+                style={{ maxHeight: 80, maxWidth: 200, borderRadius: 6, border: '1px solid var(--line)', objectFit: 'contain', padding: 4 }}
+              />
+              <button type="button" className="btn btn-outline btn-sm" onClick={removeInstructionsImage}>
+                Remove image
+              </button>
+            </div>
+          ) : (
+            <input ref={instrImgInputRef} type="file" accept="image/*" onChange={uploadInstructionsImage} style={{ fontSize: 12 }} />
+          )}
+          {instrImgBusy && (
+            <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+              Uploading…
+            </p>
+          )}
+          {instrImgError && (
+            <p className="err" style={{ marginTop: 6 }}>
+              {instrImgError}
+            </p>
+          )}
         </div>
         <div>
           <button type="submit" className="btn btn-primary btn-sm">

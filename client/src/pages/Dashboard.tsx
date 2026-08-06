@@ -49,24 +49,24 @@ export default function Dashboard({ onProceed }: { onProceed: () => void }) {
                 <p style={{ fontSize: 18, fontWeight: 600, color: 'var(--ink)' }}>{settings?.timerMinutes ?? '—'} min</p>
               </div>
             </div>
-            {settings && !settings.published ? (
+            {settings && !settings.published && (
               <div
                 style={{
-                  padding: '12px 14px',
+                  padding: '10px 12px',
                   borderRadius: 8,
                   background: 'var(--amber-soft)',
                   color: 'var(--amber)',
-                  fontSize: 13,
+                  fontSize: 12,
                   textAlign: 'center',
+                  marginBottom: 12,
                 }}
               >
-                This exam hasn't been published by the administrator yet. Please wait and refresh the page.
+                This exam hasn't been published yet — you can read the instructions while you wait.
               </div>
-            ) : (
-              <button className="btn btn-primary btn-block" onClick={onProceed} disabled={!settings}>
-                Proceed to Instructions &#8594;
-              </button>
             )}
+            <button className="btn btn-primary btn-block" onClick={onProceed} disabled={!settings}>
+              Proceed to Instructions &#8594;
+            </button>
           </div>
         </div>
       </div>

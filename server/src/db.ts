@@ -67,7 +67,8 @@ export async function initDb(): Promise<void> {
       marks_negative REAL NOT NULL DEFAULT 0,
       max_violations INTEGER NOT NULL DEFAULT 3,
       coaching_name TEXT NOT NULL DEFAULT '',
-      logo_path TEXT
+      logo_path TEXT,
+      instructions_image_path TEXT
     );
 
     CREATE TABLE IF NOT EXISTS results (
@@ -107,6 +108,7 @@ export async function initDb(): Promise<void> {
   // (Postgres supports IF NOT EXISTS on ADD COLUMN, so this is safe to run every startup)
   await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS coaching_name TEXT NOT NULL DEFAULT ''`);
   await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS logo_path TEXT`);
+  await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS instructions_image_path TEXT`);
 
   // seed settings row (admin password defaults to admin123) if not present
   const settingsRow = await pool.query('SELECT id FROM settings WHERE id = 1');

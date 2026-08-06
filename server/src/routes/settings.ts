@@ -24,6 +24,7 @@ function rowToSettings(r: any) {
     maxViolations: r.max_violations,
     coachingName: r.coaching_name || '',
     logoUrl: logoUrl(r.logo_path),
+    instructionsImageUrl: logoUrl(r.instructions_image_path),
   };
 }
 
@@ -138,6 +139,42 @@ router.delete(
   requireAdmin,
   asyncHandler(async (_req, res) => {
     await pool.query('UPDATE settings SET logo_path = NULL WHERE id = 1');
+    res.json({ ok: true });
+  })
+);
+
+// --- Instructions image upload (shown alongside the text instructions to candidates) ---
+const instructionsImageUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, brandingDir),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase() || '.png';
+      cb(null, `instr_${Date.now()}${ext}`);
+    },
+  }),
+  limits: { fileSize: 8 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (/^image\/(png|jpe?g|gif|webp)$/.test(file.mimetype)) cb(null, true);
+    else cb(new Error('Only PNG, JPG, GIF or WEBP images are allowed.'));
+  },
+});
+
+router.post(
+  '/instructions-image',
+  requireAdmin,
+  instructionsImageUpload.single('image'),
+  asyncHandler(async (req, res) => {
+    if (!req.file) return res.status(400).json({ error: 'No image uploaded.' });
+    await pool.query('UPDATE settings SET instructions_image_path = $1 WHERE id = 1', [req.file.filename]);
+    res.status(201).json({ instructionsImageUrl: `/uploads/branding/${req.file.filename}` });
+  })
+);
+
+router.delete(
+  '/instructions-image',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    await pool.query('UPDATE settings SET instructions_image_path = NULL WHERE id = 1');
     res.json({ ok: true });
   })
 );
