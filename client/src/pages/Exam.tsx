@@ -210,8 +210,8 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
   }
 
   const q = sectionQuestions[currentIndex];
-  const urgent = timeLeft <= 60;
-  const canManuallySubmit = timeLeft <= 60;
+  const urgent = timeLeft <= 120;
+  const canManuallySubmit = timeLeft <= 120;
   const answeredCount = questions.filter((qq) => answers[qq.id] !== undefined).length;
 
   function persist(questionId: string, patch: { selected?: number | null; marked?: boolean; visited?: boolean }) {
