@@ -38,6 +38,13 @@ export async function initDb(): Promise<void> {
       last_seen_at TIMESTAMPTZ
     );
 
+    CREATE TABLE IF NOT EXISTS uploaded_files (
+      folder TEXT NOT NULL,
+      name TEXT NOT NULL,
+      data BYTEA NOT NULL,
+      PRIMARY KEY (folder, name)
+    );
+
     CREATE TABLE IF NOT EXISTS sections (
       id SERIAL PRIMARY KEY,
       name TEXT NOT NULL,
@@ -70,7 +77,8 @@ export async function initDb(): Promise<void> {
       max_violations INTEGER NOT NULL DEFAULT 3,
       coaching_name TEXT NOT NULL DEFAULT '',
       logo_path TEXT,
-      instructions_image_path TEXT
+      instructions_image_path TEXT,
+      exam_ended_at TIMESTAMPTZ
     );
 
     CREATE TABLE IF NOT EXISTS results (
@@ -113,6 +121,13 @@ export async function initDb(): Promise<void> {
   await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS instructions_image_path TEXT`);
   await pool.query(`ALTER TABLE candidates ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ`);
   await pool.query(`ALTER TABLE candidates ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS exam_ended_at TIMESTAMPTZ`);
+
+  // picture options (A-D) and a stable question order (bulk imports share one created_at)
+  for (const l of ['a', 'b', 'c', 'd']) {
+    await pool.query(`ALTER TABLE questions ADD COLUMN IF NOT EXISTS option_${l}_image TEXT`);
+  }
+  await pool.query(`ALTER TABLE questions ADD COLUMN IF NOT EXISTS seq BIGSERIAL`);
 
   // seed settings row (admin password defaults to admin123) if not present
   const settingsRow = await pool.query('SELECT id FROM settings WHERE id = 1');
@@ -134,7 +149,8 @@ export async function initDb(): Promise<void> {
     }
   }
 
-  // seed a demo candidate + sample questions on first run only (table empty)
+  // demo candidate + sample questions, only when explicitly asked for (SEED_DEMO=true)
+  if (process.env.SEED_DEMO !== 'true') return;
   const candCount = await pool.query('SELECT COUNT(*)::int as c FROM candidates');
   if (candCount.rows[0].c === 0) {
     const hash = bcrypt.hashSync('test1234', 10);

@@ -1,8 +1,8 @@
 import { Router } from 'express';
-import path from 'path';
 import { pool } from '../db';
 import { requireCandidate } from '../middleware/auth';
 import { asyncHandler } from '../utils/asyncHandler';
+import { QUESTION_COLUMNS, QUESTION_ORDER, rowToQuestion } from '../utils/questionRow';
 
 const router = Router();
 router.use(requireCandidate);
@@ -21,14 +21,24 @@ async function getSettings() {
   return result.rows[0];
 }
 
-function rowToQuestion(r: any) {
-  return {
-    id: r.id,
-    sectionId: r.section_id,
-    text: r.text,
-    imageUrl: r.image_path ? `/uploads/questions/${path.basename(r.image_path)}` : null,
-    options: [r.option_a, r.option_b, r.option_c, r.option_d],
-  };
+// extra time after the deadline for slow networks
+const GRACE_MS = 60 * 1000;
+
+/** milliseconds of exam time left for a started session (negative once over) */
+function msLeft(startedAt: Date | string, settings: any): number {
+  let end = new Date(startedAt).getTime() + settings.timer_minutes * 60 * 1000;
+  if (settings.exam_ended_at) end = Math.min(end, new Date(settings.exam_ended_at).getTime());
+  return end - Date.now();
+}
+
+async function getSession(candidateId: string) {
+  const result = await pool.query('SELECT * FROM exam_sessions WHERE candidate_id = $1', [candidateId]);
+  return result.rows[0];
+}
+
+/** true while answers may still be saved */
+function isOpen(session: any, settings: any): boolean {
+  return !!session && !session.submitted_at && msLeft(session.started_at, settings) > -GRACE_MS;
 }
 
 router.post(
@@ -36,6 +46,7 @@ router.post(
   asyncHandler(async (req, res) => {
     const settings = await getSettings();
     if (!settings.published) return res.status(403).json({ error: 'The exam has not been published by the administrator yet.' });
+    if (settings.exam_ended_at) return res.status(403).json({ error: 'The administrator has ended this exam. No new attempts can be started.' });
 
     const candidateId = req.auth!.candidateId!;
     const existing = await pool.query('SELECT * FROM exam_sessions WHERE candidate_id = $1', [candidateId]);
@@ -51,14 +62,23 @@ router.post(
 );
 
 router.get(
-  '/questions',
+  '/summary',
   asyncHandler(async (_req, res) => {
-    const result = await pool.query(
-      `SELECT q.id, q.section_id, q.text, q.image_path, q.option_a, q.option_b, q.option_c, q.option_d
-       ${ACTIVE_QUESTIONS_SQL}
-       ORDER BY COALESCE(s.order_index, 999), q.created_at ASC`
-    );
-    res.json(result.rows.map(rowToQuestion));
+    const result = await pool.query(`SELECT COUNT(*)::int as c ${ACTIVE_QUESTIONS_SQL}`);
+    res.json({ questionCount: result.rows[0].c });
+  })
+);
+
+// the paper itself is only sent to a candidate whose exam is actually running
+router.get(
+  '/questions',
+  asyncHandler(async (req, res) => {
+    const session = await getSession(req.auth!.candidateId!);
+    if (!isOpen(session, await getSettings())) {
+      return res.status(403).json({ error: 'Start the exam to see the questions.' });
+    }
+    const result = await pool.query(`SELECT ${QUESTION_COLUMNS} ${ACTIVE_QUESTIONS_SQL} ${QUESTION_ORDER}`);
+    res.json(result.rows.map((r) => rowToQuestion(r, false)));
   })
 );
 
@@ -85,12 +105,17 @@ router.get(
       if (r.visited) visited[r.question_id] = true;
     }
 
+    const settings = await getSettings();
+
     res.json({
       session: session ? { startedAt: session.started_at, submitted: !!session.submitted_at } : null,
+      // computed on the server so a wrong clock on the candidate's PC cannot change the time left
+      secondsLeft: session ? Math.max(0, Math.round(msLeft(session.started_at, settings) / 1000)) : settings.timer_minutes * 60,
       answers,
       marked,
       visited,
       violations: violationsResult.rows[0].c,
+      examEnded: !!settings.exam_ended_at,
     });
   })
 );
@@ -106,6 +131,12 @@ router.put(
       visited?: boolean;
     };
     if (!questionId) return res.status(400).json({ error: 'questionId is required.' });
+    if (selected !== undefined && selected !== null && ![0, 1, 2, 3].includes(selected)) {
+      return res.status(400).json({ error: 'Invalid option.' });
+    }
+    if (!isOpen(await getSession(candidateId), await getSettings())) {
+      return res.status(403).json({ error: 'The exam time is over.' });
+    }
 
     const existingResult = await pool.query('SELECT * FROM exam_progress WHERE candidate_id = $1 AND question_id = $2', [
       candidateId,
@@ -133,12 +164,15 @@ router.put(
 // lightweight presence ping — the client calls this every ~20s while on the
 // instructions or exam page, so the admin's live monitor can tell who's
 // actually still there versus who closed the tab or lost connection.
+// Also doubles as the channel candidates pick up an admin's "End Exam Now" on —
+// examEnded in the response tells the client to auto-submit right away.
 router.put(
   '/heartbeat',
   asyncHandler(async (req, res) => {
     const candidateId = req.auth!.candidateId!;
     await pool.query('UPDATE candidates SET last_seen_at = now() WHERE candidate_id = $1', [candidateId]);
-    res.json({ ok: true });
+    const settings = await getSettings();
+    res.json({ ok: true, examEnded: !!settings.exam_ended_at });
   })
 );
 
@@ -163,7 +197,8 @@ router.post(
 
     const sessionResult = await pool.query('SELECT * FROM exam_sessions WHERE candidate_id = $1', [candidateId]);
     const session = sessionResult.rows[0];
-    if (session?.submitted_at) {
+    if (!session) return res.status(403).json({ error: 'You have not started this exam.' });
+    if (session.submitted_at) {
       return res.status(409).json({ error: 'You have already submitted this exam.' });
     }
 
@@ -172,7 +207,9 @@ router.post(
     ]);
     const answers: Record<string, number> = {};
     for (const r of progressResult.rows) if (r.selected !== null && r.selected !== undefined) answers[r.question_id] = r.selected;
-    if (finalAnswers) Object.assign(answers, finalAnswers);
+    if (finalAnswers && isOpen(session, settings)) {
+      for (const [id, value] of Object.entries(finalAnswers)) if ([0, 1, 2, 3].includes(value)) answers[id] = value;
+    }
 
     const questionsResult = await pool.query(`SELECT q.id, q.correct ${ACTIVE_QUESTIONS_SQL}`);
     const questions = questionsResult.rows as { id: string; correct: number }[];
@@ -197,7 +234,7 @@ router.post(
     await pool.query(
       `INSERT INTO exam_sessions (candidate_id, started_at, submitted_at) VALUES ($1, $2, $3)
        ON CONFLICT (candidate_id) DO UPDATE SET submitted_at = excluded.submitted_at`,
-      [candidateId, session?.started_at || submittedAt, submittedAt]
+      [candidateId, session.started_at, submittedAt]
     );
 
     res.json({ score, total: questions.length, submittedAt });
@@ -208,15 +245,15 @@ router.get(
   '/review',
   asyncHandler(async (req, res) => {
     const candidateId = req.auth!.candidateId!;
+    // no answer key until this candidate has submitted the current paper
+    if (!(await getSession(candidateId))?.submitted_at) {
+      return res.status(403).json({ error: 'Submit the exam first.' });
+    }
     const resultResult = await pool.query('SELECT * FROM results WHERE candidate_id = $1', [candidateId]);
     const result = resultResult.rows[0];
     if (!result) return res.status(404).json({ error: 'No submitted result found for this candidate yet.' });
 
-    const questionsResult = await pool.query(
-      `SELECT q.id, q.section_id, q.text, q.image_path, q.option_a, q.option_b, q.option_c, q.option_d, q.correct
-       ${ACTIVE_QUESTIONS_SQL}
-       ORDER BY COALESCE(s.order_index, 999), q.created_at ASC`
-    );
+    const questionsResult = await pool.query(`SELECT ${QUESTION_COLUMNS} ${ACTIVE_QUESTIONS_SQL} ${QUESTION_ORDER}`);
 
     res.json({
       candidateId: result.candidate_id,
@@ -225,14 +262,7 @@ router.get(
       total: result.total,
       submittedAt: result.submitted_at,
       answers: result.answers,
-      questions: questionsResult.rows.map((r) => ({
-        id: r.id,
-        sectionId: r.section_id,
-        text: r.text,
-        imageUrl: r.image_path ? `/uploads/questions/${path.basename(r.image_path)}` : null,
-        options: [r.option_a, r.option_b, r.option_c, r.option_d],
-        correct: r.correct,
-      })),
+      questions: questionsResult.rows.map((r) => rowToQuestion(r, true)),
     });
   })
 );

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
+import { keepUpload } from '../utils/uploadStore';
 import path from 'path';
 import fs from 'fs';
 import mammoth from 'mammoth';
@@ -10,6 +11,7 @@ import { pool } from '../db';
 import { requireAdmin } from '../middleware/auth';
 import { parseQuestionsFromText } from '../utils/parseQuestions';
 import { asyncHandler } from '../utils/asyncHandler';
+import { QUESTION_COLUMNS, rowToQuestion } from '../utils/questionRow';
 
 const router = Router();
 router.use(requireAdmin);
@@ -23,7 +25,9 @@ const imageUpload = multer({
     destination: (_req, _file, cb) => cb(null, uploadsDir),
     filename: (_req, file, cb) => {
       const ext = path.extname(file.originalname).toLowerCase() || '.png';
-      cb(null, `img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`);
+      // "pdf_" marks pictures cut by the automatic import (the UI shows them at paper size)
+      const prefix = file.originalname.startsWith('pdf_') ? 'pdf' : 'img';
+      cb(null, `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`);
     },
   }),
   limits: { fileSize: 8 * 1024 * 1024 },
@@ -58,17 +62,6 @@ function htmlToTextWithImageMarkers(html: string): string {
     .join('\n');
 }
 
-function rowToQuestion(r: any) {
-  return {
-    id: r.id,
-    sectionId: r.section_id,
-    text: r.text,
-    imageUrl: r.image_path ? `/uploads/questions/${path.basename(r.image_path)}` : null,
-    options: [r.option_a, r.option_b, r.option_c, r.option_d],
-    correct: r.correct,
-  };
-}
-
 // A question must always belong to a section, or it can silently vanish from the
 // candidate-facing query. If the admin didn't pick one (or picked an invalid one),
 // fall back to the first enabled section, then the first section at all, rather
@@ -88,17 +81,48 @@ router.get(
   '/',
   asyncHandler(async (_req, res) => {
     const result = await pool.query(
-      'SELECT id, section_id, text, image_path, option_a, option_b, option_c, option_d, correct FROM questions ORDER BY created_at ASC'
+      `SELECT ${QUESTION_COLUMNS} FROM questions q LEFT JOIN sections s ON s.id = q.section_id ORDER BY COALESCE(s.order_index, 999), q.seq ASC`
     );
-    res.json(result.rows.map(rowToQuestion));
+    res.json(result.rows.map((r) => rowToQuestion(r, true)));
   })
 );
+
+interface QuestionBody {
+  text?: string;
+  imageUrl?: string | null;
+  imagePath?: string | null;
+  options?: string[];
+  optionImages?: (string | null)[];
+  correct?: number;
+  sectionId?: number | null;
+}
+
+/** validates one question and returns its column values, or an error message */
+function toColumns(q: QuestionBody): { error: string } | { values: unknown[] } {
+  const image = q.imageUrl || q.imagePath || null;
+  const options = [0, 1, 2, 3].map((i) => (q.options?.[i] ?? '').trim());
+  const optionImages = [0, 1, 2, 3].map((i) => (q.optionImages?.[i] ? path.basename(q.optionImages[i] as string) : null));
+  if (!q.text?.trim() && !image) return { error: 'Provide question text, an image, or both.' };
+  // with no option text or picture at all, the four options must be visible in the question picture
+  const insideQuestionImage = !!image && options.every((o, i) => !o && !optionImages[i]);
+  if (!insideQuestionImage && options.some((o, i) => !o && !optionImages[i])) {
+    return { error: 'Each of the 4 options needs text or a picture.' };
+  }
+  if (!Number.isInteger(q.correct) || q.correct! < 0 || q.correct! > 3) return { error: 'A valid correct option (A-D) is required.' };
+  return { values: [q.text?.trim() || '', image ? path.basename(image) : null, ...options, ...optionImages, q.correct] };
+}
+
+const INSERT_SQL = `INSERT INTO questions
+  (id, section_id, text, image_path, option_a, option_b, option_c, option_d,
+   option_a_image, option_b_image, option_c_image, option_d_image, correct)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`;
 
 router.post(
   '/upload-image',
   imageUpload.single('image'),
   asyncHandler(async (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No image uploaded.' });
+    await keepUpload('questions', req.file.filename);
     res.status(201).json({ imageUrl: `/uploads/questions/${req.file.filename}` });
   })
 );
@@ -106,56 +130,27 @@ router.post(
 router.post(
   '/',
   asyncHandler(async (req, res) => {
-    const { text, imageUrl, options, correct, sectionId } = req.body as {
-      text?: string;
-      imageUrl?: string | null;
-      options?: string[];
-      correct?: number;
-      sectionId?: number | null;
-    };
-    if (!text?.trim() && !imageUrl) {
-      return res.status(400).json({ error: 'Provide question text, an image, or both.' });
-    }
-    if (!Array.isArray(options) || options.length !== 4 || options.some((o) => !o?.trim())) {
-      return res.status(400).json({ error: 'Exactly 4 non-empty options are required.' });
-    }
-    if (typeof correct !== 'number' || correct < 0 || correct > 3) {
-      return res.status(400).json({ error: 'A valid correct option (0-3) is required.' });
-    }
-    const resolvedSectionId = await resolveSectionId(sectionId);
+    const columns = toColumns(req.body);
+    if ('error' in columns) return res.status(400).json(columns);
+    const sectionId = await resolveSectionId(req.body.sectionId);
     const id = uid();
-    const imagePath = imageUrl ? path.basename(imageUrl) : null;
-    await pool.query(
-      `INSERT INTO questions (id, section_id, text, image_path, option_a, option_b, option_c, option_d, correct)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [id, resolvedSectionId, text?.trim() || '', imagePath, options[0].trim(), options[1].trim(), options[2].trim(), options[3].trim(), correct]
-    );
-    res.status(201).json({ id, sectionId: resolvedSectionId });
+    await pool.query(INSERT_SQL, [id, sectionId, ...columns.values]);
+    res.status(201).json({ id, sectionId });
   })
 );
 
 router.put(
   '/:id',
   asyncHandler(async (req, res) => {
-    const { text, imageUrl, options, correct, sectionId } = req.body as {
-      text?: string;
-      imageUrl?: string | null;
-      options?: string[];
-      correct?: number;
-      sectionId?: number | null;
-    };
-    const existing = await pool.query('SELECT id FROM questions WHERE id = $1', [req.params.id]);
-    if (existing.rowCount === 0) return res.status(404).json({ error: 'Question not found.' });
-    if (!text?.trim() && !imageUrl) return res.status(400).json({ error: 'Provide question text, an image, or both.' });
-    if (!Array.isArray(options) || options.length !== 4 || options.some((o) => !o?.trim())) {
-      return res.status(400).json({ error: 'Exactly 4 non-empty options are required.' });
-    }
-    const resolvedSectionId = await resolveSectionId(sectionId);
-    const imagePath = imageUrl ? path.basename(imageUrl) : null;
-    await pool.query(
-      `UPDATE questions SET section_id = $1, text = $2, image_path = $3, option_a = $4, option_b = $5, option_c = $6, option_d = $7, correct = $8 WHERE id = $9`,
-      [resolvedSectionId, text?.trim() || '', imagePath, options[0].trim(), options[1].trim(), options[2].trim(), options[3].trim(), correct, req.params.id]
+    const columns = toColumns(req.body);
+    if ('error' in columns) return res.status(400).json(columns);
+    const sectionId = await resolveSectionId(req.body.sectionId);
+    const result = await pool.query(
+      `UPDATE questions SET section_id = $2, text = $3, image_path = $4, option_a = $5, option_b = $6, option_c = $7, option_d = $8,
+         option_a_image = $9, option_b_image = $10, option_c_image = $11, option_d_image = $12, correct = $13 WHERE id = $1`,
+      [req.params.id, sectionId, ...columns.values]
     );
+    if (result.rowCount === 0) return res.status(404).json({ error: 'Question not found.' });
     res.json({ ok: true });
   })
 );
@@ -222,6 +217,7 @@ router.post(
               imgCount += 1;
               const filename = `docximg_${Date.now()}_${imgCount}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
               fs.writeFileSync(path.join(uploadsDir, filename), imgBuf);
+              await keepUpload('questions', filename);
               return { src: `upload://${filename}` };
             }),
           }
@@ -256,23 +252,22 @@ router.post(
 router.post(
   '/import/commit',
   asyncHandler(async (req, res) => {
-    const { questions, sectionId } = req.body as {
-      questions?: { text: string; options: string[]; correct: number; imagePath?: string }[];
-      sectionId?: number | null;
-    };
+    const { questions, sectionId, replace } = req.body as { questions?: QuestionBody[]; sectionId?: number | null; replace?: boolean };
     if (!Array.isArray(questions) || questions.length === 0) {
       return res.status(400).json({ error: 'No questions to import.' });
+    }
+    const rows: unknown[][] = [];
+    for (let i = 0; i < questions.length; i++) {
+      const columns = toColumns(questions[i]);
+      if ('error' in columns) return res.status(400).json({ error: `Question ${i + 1}: ${columns.error}` });
+      rows.push(columns.values);
     }
     const resolvedSectionId = await resolveSectionId(sectionId);
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      for (const q of questions) {
-        await client.query(
-          `INSERT INTO questions (id, section_id, text, image_path, option_a, option_b, option_c, option_d, correct) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-          [uid(), resolvedSectionId, q.text, q.imagePath ? path.basename(q.imagePath) : null, q.options[0], q.options[1], q.options[2], q.options[3], q.correct]
-        );
-      }
+      if (replace) await client.query('DELETE FROM questions WHERE section_id = $1', [resolvedSectionId]);
+      for (const values of rows) await client.query(INSERT_SQL, [uid(), resolvedSectionId, ...values]);
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK');
@@ -280,7 +275,7 @@ router.post(
     } finally {
       client.release();
     }
-    res.status(201).json({ imported: questions.length, sectionId: resolvedSectionId });
+    res.status(201).json({ imported: rows.length, sectionId: resolvedSectionId });
   })
 );
 

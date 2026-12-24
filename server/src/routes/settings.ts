@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcrypt';
 import multer from 'multer';
+import { keepUpload } from '../utils/uploadStore';
 import path from 'path';
 import fs from 'fs';
 import { pool } from '../db';
@@ -25,6 +26,8 @@ function rowToSettings(r: any) {
     coachingName: r.coaching_name || '',
     logoUrl: logoUrl(r.logo_path),
     instructionsImageUrl: logoUrl(r.instructions_image_path),
+    examEnded: !!r.exam_ended_at,
+    examEndedAt: r.exam_ended_at,
   };
 }
 
@@ -93,6 +96,31 @@ router.put(
   })
 );
 
+// Admin-triggered "End Exam Now": force-ends the exam for every candidate who is
+// currently in progress, before the timer runs out. Candidates are not kicked out
+// immediately — their browser picks this up on its next heartbeat/progress check
+// (within ~20s) and auto-submits whatever they've answered so far, same as a normal
+// timeout. Does not affect candidates who haven't started or already submitted.
+router.put(
+  '/end-exam',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    await pool.query('UPDATE settings SET exam_ended_at = now() WHERE id = 1');
+    res.json({ ok: true, examEnded: true });
+  })
+);
+
+// Undo an accidental "End Exam Now" — lets already-open candidate tabs keep going.
+// Anyone who was already auto-submitted because of the end-exam trigger stays submitted.
+router.put(
+  '/resume-exam',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    await pool.query('UPDATE settings SET exam_ended_at = NULL WHERE id = 1');
+    res.json({ ok: true, examEnded: false });
+  })
+);
+
 router.put(
   '/admin-password',
   requireAdmin,
@@ -129,6 +157,7 @@ router.post(
   logoUpload.single('logo'),
   asyncHandler(async (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No logo uploaded.' });
+    await keepUpload('branding', req.file.filename);
     await pool.query('UPDATE settings SET logo_path = $1 WHERE id = 1', [req.file.filename]);
     res.status(201).json({ logoUrl: `/uploads/branding/${req.file.filename}` });
   })
@@ -165,6 +194,7 @@ router.post(
   instructionsImageUpload.single('image'),
   asyncHandler(async (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No image uploaded.' });
+    await keepUpload('branding', req.file.filename);
     await pool.query('UPDATE settings SET instructions_image_path = $1 WHERE id = 1', [req.file.filename]);
     res.status(201).json({ instructionsImageUrl: `/uploads/branding/${req.file.filename}` });
   })
