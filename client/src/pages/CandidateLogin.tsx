@@ -40,7 +40,7 @@ export default function CandidateLogin({ onBack, onSuccess }: { onBack: () => vo
           className="input"
           value={candidateId}
           onChange={(e) => setCandidateId(e.target.value)}
-          placeholder="e.g. DEMO001"
+          placeholder="e.g. CAND0001"
           autoFocus
           style={{ marginBottom: 14 }}
         />
@@ -56,9 +56,6 @@ export default function CandidateLogin({ onBack, onSuccess }: { onBack: () => vo
         <button type="submit" className="btn btn-primary btn-block" disabled={busy || !candidateId || !password}>
           {busy ? 'Signing in…' : <>&#8594; Login to Exam</>}
         </button>
-        <p className="muted" style={{ fontSize: 11, textAlign: 'center', marginTop: 14 }}>
-          Demo login: <span className="mono">DEMO001</span> / <span className="mono">test1234</span>
-        </p>
       </form>
     </div>
   );

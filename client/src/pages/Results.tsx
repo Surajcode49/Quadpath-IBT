@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
+import { QImage } from '../components';
 import type { ExamSettings, ReviewData } from '../types';
 import { TopBar, LogoutButton } from './TopBar';
 
@@ -163,7 +164,7 @@ export default function Results() {
                   <span className="mono muted" style={{ marginRight: 8 }}>
                     {String(idx + 1).padStart(2, '0')}
                   </span>
-                  {q.text}
+                  {!q.imageUrl?.includes('/pdf_') && q.text}
                 </p>
                 {isCorrect ? (
                   <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--teal)', whiteSpace: 'nowrap' }}>
@@ -175,13 +176,7 @@ export default function Results() {
                   </span>
                 )}
               </div>
-              {q.imageUrl && (
-                <img
-                  src={q.imageUrl}
-                  alt={`Question ${idx + 1}`}
-                  style={{ maxWidth: '100%', maxHeight: 240, borderRadius: 6, border: '1px solid var(--line)', marginBottom: 10 }}
-                />
-              )}
+              {q.imageUrl && <QImage src={q.imageUrl} alt={q.text || `Question ${idx + 1}`} style={{ marginBottom: 10 }} />}
               {q.options.map((opt, oIdx) => {
                 const isThisCorrect = oIdx === q.correct;
                 const isThisSelected = oIdx === selected;
@@ -218,7 +213,9 @@ export default function Results() {
                     <span className="mono" style={{ width: 16 }}>
                       {String.fromCharCode(65 + oIdx)}
                     </span>
-                    <span style={{ flex: 1 }}>{opt}</span>
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      {q.optionImages[oIdx] ? <QImage src={q.optionImages[oIdx]!} alt={`Option ${String.fromCharCode(65 + oIdx)}`} /> : opt}
+                    </span>
                     <span>{mark}</span>
                   </div>
                 );

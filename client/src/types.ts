@@ -11,6 +11,8 @@ export interface Question {
   imageUrl: string | null;
   options: [string, string, string, string];
   correct?: number; // present only in admin / review contexts
+  /** picture for each option, null where the option is text (or is inside the question picture) */
+  optionImages: (string | null)[];
 }
 
 export interface CandidateSummary {
@@ -29,6 +31,8 @@ export interface ExamSettings {
   coachingName: string;
   logoUrl: string | null;
   instructionsImageUrl: string | null;
+  examEnded: boolean;
+  examEndedAt: string | null;
 }
 
 export interface PublicBranding {
@@ -110,4 +114,6 @@ export interface ExamProgress {
   marked: Record<string, boolean>;
   visited: Record<string, boolean>;
   violations: number;
+  examEnded: boolean;
+  secondsLeft: number;
 }

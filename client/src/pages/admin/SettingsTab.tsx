@@ -7,6 +7,7 @@ export default function SettingsTab() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
   const [publishBusy, setPublishBusy] = useState(false);
+  const [endExamBusy, setEndExamBusy] = useState(false);
 
   const [logoBusy, setLogoBusy] = useState(false);
   const [logoError, setLogoError] = useState('');
@@ -46,6 +47,29 @@ export default function SettingsTab() {
       load();
     } finally {
       setPublishBusy(false);
+    }
+  }
+
+  async function endExamNow() {
+    if (!settings) return;
+    if (!confirm('End the exam for every candidate right now? Anyone still in progress will be auto-submitted with their current answers within ~20 seconds.')) return;
+    setEndExamBusy(true);
+    try {
+      await api.put('/settings/end-exam');
+      load();
+    } finally {
+      setEndExamBusy(false);
+    }
+  }
+
+  async function resumeExam() {
+    if (!settings) return;
+    setEndExamBusy(true);
+    try {
+      await api.put('/settings/resume-exam');
+      load();
+    } finally {
+      setEndExamBusy(false);
     }
   }
 
@@ -144,6 +168,40 @@ export default function SettingsTab() {
         >
           {settings.published ? 'Unpublish' : 'Publish Exam'}
         </button>
+      </div>
+
+      <h2 style={{ fontSize: 14, fontWeight: 600, color: 'var(--ink)' }}>End Exam Early</h2>
+      <p className="muted" style={{ fontSize: 12, margin: '4px 0 18px' }}>
+        Force-finish the exam for every candidate right now, even if their timer hasn't run out. Anyone currently
+        in progress is auto-submitted with whatever answers they've saved so far, within about 20 seconds — same
+        as a normal timeout. Candidates who haven't started yet won't be able to start. This does not affect
+        anyone who has already submitted.
+      </p>
+      <div
+        className="card row between"
+        style={{
+          padding: 16,
+          marginBottom: 24,
+          alignItems: 'center',
+          borderColor: settings.examEnded ? 'var(--red)' : 'var(--line)',
+        }}
+      >
+        <div>
+          <p style={{ fontSize: 14, fontWeight: 600, color: settings.examEnded ? 'var(--red)' : 'var(--ink)' }}>
+            {settings.examEnded
+              ? `Exam ended by admin${settings.examEndedAt ? ' at ' + new Date(settings.examEndedAt).toLocaleString() : ''}`
+              : 'Exam is running normally'}
+          </p>
+        </div>
+        {settings.examEnded ? (
+          <button className="btn btn-outline btn-sm" disabled={endExamBusy} onClick={resumeExam}>
+            {endExamBusy ? 'Please wait…' : 'Resume (undo)'}
+          </button>
+        ) : (
+          <button className="btn btn-sm" style={{ background: 'var(--red)', color: '#fff' }} disabled={endExamBusy} onClick={endExamNow}>
+            {endExamBusy ? 'Ending…' : 'End Exam Now'}
+          </button>
+        )}
       </div>
 
       <h2 style={{ fontSize: 14, fontWeight: 600, color: 'var(--ink)' }}>Branding</h2>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../api/client';
+import { QImage } from '../components';
 import type { ExamSettings, Question, Section, ExamProgress } from '../types';
 
 function fmtTime(total: number): string {
@@ -29,6 +30,9 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
   const [timeLeft, setTimeLeft] = useState(0);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitFailed, setSubmitFailed] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const deadlineRef = useRef(0);
 
   const submittedRef = useRef(false);
   const intervalRef = useRef<number | null>(null);
@@ -37,18 +41,33 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
     answersRef.current = answers;
   }, [answers]);
 
+  // the exam is only treated as submitted once the server confirms it
   const submit = useCallback(async () => {
     if (submittedRef.current) return;
     submittedRef.current = true;
     if (intervalRef.current) window.clearInterval(intervalRef.current);
     setSubmitting(true);
+    setSubmitFailed(false);
     try {
       await api.post('/exam/submit', { answers: answersRef.current });
-    } finally {
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      onSubmitted();
+    } catch (err) {
+      if (!(err instanceof Error && /already submitted/i.test(err.message))) {
+        submittedRef.current = false;
+        setSubmitting(false);
+        setSubmitFailed(true);
+        return;
+      }
     }
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    onSubmitted();
   }, [onSubmitted]);
+
+  // keep retrying after a failed submit (network drop)
+  useEffect(() => {
+    if (!submitFailed) return;
+    const id = window.setTimeout(submit, 5000);
+    return () => window.clearTimeout(id);
+  }, [submitFailed, submit]);
 
   const logViolation = useCallback(
     async (type: string, message: string) => {
@@ -75,9 +94,15 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
       const [s, secs, qs, progress] = await Promise.all([
         api.get<ExamSettings>('/settings'),
         api.get<Section[]>('/sections'),
-        api.get<Question[]>('/exam/questions'),
+        // refused once the time is over: the exam then just needs submitting
+        api.get<Question[]>('/exam/questions').catch((err: Error) => err),
         api.get<ExamProgress>('/exam/progress'),
       ]);
+      if (qs instanceof Error) {
+        if (progress.session && !progress.session.submitted && progress.secondsLeft === 0) submit();
+        else setLoadError(qs.message);
+        return;
+      }
       if (cancelled) return;
       setSettings(s);
       setSections(secs);
@@ -90,13 +115,15 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
       const firstSection = secs.find((sec) => qs.some((q) => q.sectionId === sec.id)) ?? secs[0] ?? null;
       setCurrentSectionId(firstSection ? firstSection.id : null);
 
-      if (progress.session) {
-        const startedMs = new Date(progress.session.startedAt).getTime();
-        const elapsed = Math.floor((Date.now() - startedMs) / 1000);
-        const totalSec = (s.timerMinutes || 30) * 60;
-        setTimeLeft(Math.max(0, totalSec - elapsed));
-      } else {
-        setTimeLeft((s.timerMinutes || 30) * 60);
+      deadlineRef.current = Date.now() + progress.secondsLeft * 1000;
+      setTimeLeft(progress.secondsLeft);
+      answersRef.current = progress.answers;
+
+      // the admin ended the exam while this candidate wasn't even on the page yet —
+      // submit immediately with whatever was already saved, same as a normal timeout.
+      if (progress.examEnded && progress.session && !progress.session.submitted) {
+        setViolationBanner('The administrator has ended this exam. Submitting your answers now.');
+        submit();
       }
     })();
     return () => {
@@ -108,14 +135,10 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
   useEffect(() => {
     if (!settings || questions.length === 0) return;
     intervalRef.current = window.setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          if (intervalRef.current) window.clearInterval(intervalRef.current);
-          submit();
-          return 0;
-        }
-        return prev - 1;
-      });
+      // measured against a fixed end time, so a throttled or sleeping tab cannot gain time
+      const left = Math.max(0, Math.round((deadlineRef.current - Date.now()) / 1000));
+      setTimeLeft(left);
+      if (left === 0) submit();
     }, 1000);
     return () => {
       if (intervalRef.current) window.clearInterval(intervalRef.current);
@@ -127,10 +150,21 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
   // actually still active, not just that they started at some point
   useEffect(() => {
     const id = window.setInterval(() => {
-      if (!submittedRef.current) api.put('/exam/heartbeat').catch(() => {});
+      if (submittedRef.current) return;
+      api
+        .put<{ ok: boolean; examEnded: boolean }>('/exam/heartbeat')
+        .then((res) => {
+          // admin clicked "End Exam Now" while this candidate was mid-test — auto-submit
+          // right away instead of waiting for the timer, same as a normal timeout.
+          if (res.examEnded && !submittedRef.current) {
+            setViolationBanner('The administrator has ended this exam. Submitting your answers now.');
+            submit();
+          }
+        })
+        .catch(() => {});
     }, 20000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [submit]);
 
   useEffect(() => {
     function onFullscreenChange() {
@@ -204,15 +238,19 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
   if (!settings || questions.length === 0 || !candidate || currentSectionId === null) {
     return (
       <div className="center-wrap">
-        <p className="muted">Loading exam…</p>
+        <p className="muted">
+          {submitFailed ? 'Could not submit yet. Retrying…' : loadError || 'Loading exam…'}
+        </p>
       </div>
     );
   }
 
-  const q = sectionQuestions[currentIndex];
-  const urgent = timeLeft <= 120;
-  const canManuallySubmit = timeLeft <= 120;
-  const answeredCount = questions.filter((qq) => answers[qq.id] !== undefined).length;
+ const q = sectionQuestions[currentIndex];
+const urgent = timeLeft <= 60;
+const submitAfterMinutes = 5;   // change only this number
+const secondsUsed = settings.timerMinutes * 60 - timeLeft;
+const canManuallySubmit = secondsUsed >= submitAfterMinutes * 60;
+const answeredCount = questions.filter((qq) => answers[qq.id] !== undefined).length;
 
   function persist(questionId: string, patch: { selected?: number | null; marked?: boolean; visited?: boolean }) {
     api.put('/exam/answer', { questionId, ...patch }).catch(() => {
@@ -285,6 +323,20 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
     <div
       style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', background: 'var(--paper-dim)', userSelect: 'none' }}
     >
+      {submitFailed && (
+        <div className="modal-bg" style={{ zIndex: 60 }}>
+          <div className="modal" style={{ textAlign: 'center' }}>
+            <p style={{ fontSize: 14, fontWeight: 600, marginBottom: 8 }}>Not submitted yet</p>
+            <p className="muted" style={{ fontSize: 12, marginBottom: 16 }}>
+              The server could not be reached. Check the connection and keep this page open. Retrying automatically.
+            </p>
+            <button className="btn btn-primary btn-block" onClick={submit}>
+              Retry now
+            </button>
+          </div>
+        </div>
+      )}
+
       {needsFullscreen && (
         <div className="modal-bg">
           <div className="modal" style={{ textAlign: 'center' }}>
@@ -355,22 +407,17 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
               </span>
             )}
           </div>
-          <p style={{ fontSize: 16, fontWeight: 500, color: 'var(--ink)', marginBottom: 14, whiteSpace: 'pre-wrap' }}>{q.text}</p>
-          {q.imageUrl && (
-            <img
-              src={q.imageUrl}
-              alt={`Question ${currentIndex + 1}`}
-              style={{ maxWidth: '100%', maxHeight: 320, borderRadius: 8, border: '1px solid var(--line)', marginBottom: 18 }}
-              draggable={false}
-            />
+          {!q.imageUrl?.includes('/pdf_') && (
+            <p style={{ fontSize: 16, fontWeight: 500, color: 'var(--ink)', marginBottom: 14, whiteSpace: 'pre-wrap' }}>{q.text}</p>
           )}
+          {q.imageUrl && <QImage src={q.imageUrl} alt={q.text || `Question ${currentIndex + 1}`} style={{ marginBottom: 18 }} />}
           <div className="stack" style={{ flex: 1 }}>
             {q.options.map((opt, idx) => {
               const selected = answers[q.id] === idx;
               return (
                 <button key={idx} className={`opt-btn ${selected ? 'selected' : ''}`} onClick={() => selectOption(idx)}>
                   <span className="opt-letter">{String.fromCharCode(65 + idx)}</span>
-                  {opt}
+                  {q.optionImages[idx] ? <QImage src={q.optionImages[idx]!} alt={`Option ${String.fromCharCode(65 + idx)}`} /> : opt}
                 </button>
               );
             })}
@@ -436,11 +483,11 @@ export default function Exam({ onSubmitted }: { onSubmitted: () => void }) {
             Submit Test
           </button>
           {!canManuallySubmit && (
-            <p className="muted" style={{ fontSize: 11, marginTop: 6, textAlign: 'center' }}>
-              You can submit once 1 minute remains ({fmtTime(timeLeft - 60)} to go). The test still auto-submits
-              when time runs out.
-            </p>
-          )}
+          <p className="muted" style={{ fontSize: 11, marginTop: 6, textAlign: 'center' }}>
+             You can submit {submitAfterMinutes} minutes after starting ({fmtTime(submitAfterMinutes * 60 - secondsUsed)} to go).
+             The test still auto-submits when time runs out.
+           </p>
+           )}
         </div>
       </div>
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api/client';
-import type { ExamSettings, Question } from '../types';
+import type { ExamSettings } from '../types';
 import { TopBar } from './TopBar';
 
 const POLL_INTERVAL_MS = 5000;
@@ -15,7 +15,7 @@ export default function Instructions({ onBack, onStart }: { onBack: () => void; 
 
   useEffect(() => {
     api.get<ExamSettings>('/settings').then(setSettings).catch(() => {});
-    api.get<Question[]>('/exam/questions').then((qs) => setQuestionCount(qs.length)).catch(() => {});
+    api.get<{ questionCount: number }>('/exam/summary').then((r) => setQuestionCount(r.questionCount)).catch(() => {});
   }, []);
 
   // Poll publish status while waiting, so "Start Test" activates on its own the

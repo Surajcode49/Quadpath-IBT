@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../api/client';
-import type { ExamSettings, Question } from '../types';
+import type { ExamSettings } from '../types';
 import { TopBar, LogoutButton } from './TopBar';
 
 export default function Dashboard({ onProceed }: { onProceed: () => void }) {
@@ -11,7 +11,7 @@ export default function Dashboard({ onProceed }: { onProceed: () => void }) {
 
   useEffect(() => {
     api.get<ExamSettings>('/settings').then(setSettings).catch(() => {});
-    api.get<Question[]>('/exam/questions').then((qs) => setQuestionCount(qs.length)).catch(() => {});
+    api.get<{ questionCount: number }>('/exam/summary').then((r) => setQuestionCount(r.questionCount)).catch(() => {});
   }, []);
 
   return (

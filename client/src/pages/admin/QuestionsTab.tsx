@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../api/client';
+import { QImage } from '../../components';
+import AutoImport from './AutoImport';
 import type { ImportParseResult, ParsedImportQuestion, Question, Section } from '../../types';
 
 interface FormState {
@@ -8,8 +10,9 @@ interface FormState {
   sectionId: number | null;
   options: [string, string, string, string];
   correct: number;
+  optionImages: (string | null)[];
 }
-const EMPTY: FormState = { text: '', imageUrl: null, sectionId: null, options: ['', '', '', ''], correct: 0 };
+const EMPTY: FormState = { text: '', imageUrl: null, sectionId: null, options: ['', '', '', ''], correct: 0, optionImages: [null, null, null, null] };
 
 const IMPORT_TEMPLATE = `1. Which planet is known as the Red Planet?
 A) Venus
@@ -71,6 +74,7 @@ export default function QuestionsTab() {
       sectionId: q.sectionId,
       options: [...q.options] as [string, string, string, string],
       correct: q.correct ?? 0,
+      optionImages: [...q.optionImages],
     });
     setError('');
     formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -94,6 +98,21 @@ export default function QuestionsTab() {
     } finally {
       setImageBusy(false);
       if (imageInputRef.current) imageInputRef.current.value = '';
+    }
+  }
+
+  async function uploadOptionImage(i: number, file: File) {
+    setImageBusy(true);
+    setError('');
+    try {
+      const fd = new FormData();
+      fd.append('image', file);
+      const result = await api.postForm<{ imageUrl: string }>('/questions/upload-image', fd);
+      setForm((f) => ({ ...f, optionImages: f.optionImages.map((u, k) => (k === i ? result.imageUrl : u)) }));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not upload that image.');
+    } finally {
+      setImageBusy(false);
     }
   }
 
@@ -124,8 +143,9 @@ export default function QuestionsTab() {
       setError('Provide question text, an image, or both.');
       return;
     }
-    if (form.options.some((o) => !o.trim())) {
-      setError('All four options are required.');
+    const insideImage = !!form.imageUrl && form.options.every((o, i) => !o.trim() && !form.optionImages[i]);
+    if (!insideImage && form.options.some((o, i) => !o.trim() && !form.optionImages[i])) {
+      setError('Each of the four options needs text or a picture.');
       return;
     }
     setBusy(true);
@@ -136,6 +156,7 @@ export default function QuestionsTab() {
         sectionId: form.sectionId,
         options: form.options.map((o) => o.trim()),
         correct: form.correct,
+        optionImages: form.optionImages,
       };
       if (editingId) await api.put(`/questions/${editingId}`, payload);
       else await api.post('/questions', payload);
@@ -274,13 +295,15 @@ export default function QuestionsTab() {
         correct option.
       </p>
 
+      <AutoImport sections={sections} questions={questions} onImported={load} />
+
       <div className="card" style={{ marginBottom: 20, overflow: 'hidden' }}>
         <button
           className="btn btn-ghost btn-block"
           style={{ justifyContent: 'space-between', padding: '14px 16px', color: 'var(--ink)', fontWeight: 600 }}
           onClick={() => setImportOpen((o) => !o)}
         >
-          <span>Import question paper (PDF or Word doc)</span>
+          <span>Import as plain text (Word doc or pasted text, no equations)</span>
           <span>{importOpen ? '\u25BC' : '\u203A'}</span>
         </button>
         {importOpen && (
@@ -453,7 +476,7 @@ export default function QuestionsTab() {
           <label className="label">Question image (optional)</label>
           {form.imageUrl ? (
             <div className="row gap-2" style={{ alignItems: 'center' }}>
-              <img src={form.imageUrl} alt="Question" style={{ height: 60, borderRadius: 6, border: '1px solid var(--line)' }} />
+              <QImage src={form.imageUrl} alt="Question" style={{ border: '1px solid var(--line)', borderRadius: 6 }} />
               <button type="button" className="btn btn-outline btn-sm" onClick={() => setForm((f) => ({ ...f, imageUrl: null }))}>
                 Remove image
               </button>
@@ -485,26 +508,59 @@ export default function QuestionsTab() {
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 16px' }}>
           {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="row gap-2" style={{ marginBottom: 8 }}>
+            <div key={i} className="row gap-2" style={{ marginBottom: 8, alignItems: 'flex-start' }}>
               <input
                 type="radio"
                 name="correctOpt"
                 checked={form.correct === i}
                 onChange={() => setForm((f) => ({ ...f, correct: i }))}
                 title="Mark as correct answer"
+                style={{ marginTop: 14 }}
               />
-              <input
-                className="input"
-                value={form.options[i]}
-                onChange={(e) =>
-                  setForm((f) => {
-                    const options = [...f.options] as [string, string, string, string];
-                    options[i] = e.target.value;
-                    return { ...f, options };
-                  })
-                }
-                placeholder={`Option ${String.fromCharCode(65 + i)}`}
-              />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <input
+                  className="input"
+                  value={form.options[i]}
+                  onChange={(e) =>
+                    setForm((f) => {
+                      const options = [...f.options] as [string, string, string, string];
+                      options[i] = e.target.value;
+                      return { ...f, options };
+                    })
+                  }
+                  onPaste={(e) => {
+                    const file = Array.from(e.clipboardData.files).find((x) => x.type.startsWith('image/'));
+                    if (file) {
+                      e.preventDefault();
+                      uploadOptionImage(i, file);
+                    }
+                  }}
+                  placeholder={`Option ${String.fromCharCode(65 + i)} (type, or paste a picture)`}
+                />
+                {form.optionImages[i] ? (
+                  <div className="row gap-2" style={{ marginTop: 4 }}>
+                    <QImage src={form.optionImages[i]!} alt="" />
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => setForm((f) => ({ ...f, optionImages: f.optionImages.map((u, k) => (k === i ? null : u)) }))}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ fontSize: 11, marginTop: 4 }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) uploadOptionImage(i, file);
+                      e.target.value = '';
+                    }}
+                  />
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -591,16 +647,14 @@ export default function QuestionsTab() {
                   onChange={() => toggleOne(q.id)}
                   style={{ marginTop: 4, flexShrink: 0 }}
                 />
-                {q.imageUrl && (
-                  <img src={q.imageUrl} alt="" style={{ width: 56, height: 56, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--line)', flexShrink: 0 }} />
-                )}
-                <div style={{ flex: 1 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
                   <p style={{ fontSize: 14, fontWeight: 500, color: 'var(--ink)', marginBottom: 6, whiteSpace: 'pre-wrap' }}>
                     <span className="mono muted" style={{ marginRight: 6 }}>
                       {idx + 1}.
                     </span>
-                    {q.text || <span className="muted">(image only)</span>}
+                    {!q.imageUrl?.includes('/pdf_') && (q.text || <span className="muted">(image only)</span>)}
                   </p>
+                  {q.imageUrl && <QImage src={q.imageUrl} alt={q.text} style={{ marginBottom: 8 }} />}
                   <span className="badge" style={{ background: 'var(--paper-dim)', color: 'var(--slate)', marginBottom: 6 }}>
                     {sectionName(q.sectionId)}
                   </span>
@@ -610,11 +664,13 @@ export default function QuestionsTab() {
                         key={i}
                         className="badge"
                         style={{
+                          borderRadius: 6,
+                          maxWidth: '100%',
                           background: i === q.correct ? 'var(--teal-soft)' : 'var(--paper-dim)',
                           color: i === q.correct ? 'var(--teal)' : 'var(--slate)',
                         }}
                       >
-                        {String.fromCharCode(65 + i)}. {o}
+                        {String.fromCharCode(65 + i)}. {q.optionImages[i] ? <QImage src={q.optionImages[i]!} alt="" /> : o}
                       </span>
                     ))}
                   </div>
